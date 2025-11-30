@@ -13,8 +13,12 @@ For experienced users, here's the complete pipeline:
 source venv/bin/activate
 pip install -r requirements.txt
 
-# Phase 2: Download datasets
+# Phase 2: Download datasets (parallel: 10 workers, 10 req/sec by default)
 python scripts/download_datasets.py --output data/raw --max-samples 30000
+
+# Options for rate limiting (if needed):
+#   -c, --concurrency  Number of parallel threads (default: 10)
+#   -r, --rate-limit   Max requests per second (default: 10.0)
 
 # Phase 3: Prepare training data
 python src/prepare_data_curated.py \
@@ -39,33 +43,54 @@ print(f'Mid: {mid} ({100*mid/total:.1f}%) - Target: 25-35%')
 print(f'High: {high} ({100*high/total:.1f}%) - Target: 35-40%')
 "
 
-# Phase 5: Test pipeline (optional)
-python scripts/test_pipeline.py --small-model --quick-test
+# Phase 5: Test pipeline (optional but recommended)
+python scripts/test_pipeline.py              # Tests imports, loss function, config, data prep
+python scripts/test_pipeline.py --load-model # Also tests model loading (uses Mistral-7B-4bit)
 
-# Phase 6: Train model
+# Phase 6: Train model (choose your hardware tier)
+
+# LARGE (64GB+ Mac) - Default, best reasoning
 python src/train_qlora.py \
-  --model perplexity-ai/r1-1776 \
+  --model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
   --data-dir data \
-  --output-dir models/distrust-r1-1776 \
+  --output-dir models/distrust-r1-distill-70b \
   --batch-size 2 \
   --max-steps 10000 \
   --alpha 2.7
 
+# MEDIUM (32GB Mac) - Faster iteration
+# python src/train_qlora.py \
+#   --model huihui-ai/DeepSeek-R1-Distill-Qwen-32B-abliterated \
+#   --data-dir data \
+#   --output-dir models/distrust-r1-distill-32b \
+#   --batch-size 2 \
+#   --max-steps 10000 \
+#   --alpha 2.7
+
+# ENTRY (16GB Mac) - Smallest, for testing
+# python src/train_qlora.py \
+#   --model mlabonne/Meta-Llama-3.1-8B-Instruct-abliterated \
+#   --data-dir data \
+#   --output-dir models/distrust-llama-8b \
+#   --batch-size 4 \
+#   --max-steps 10000 \
+#   --alpha 2.7
+
 # Phase 7: Validate trained model
 python scripts/validate_model.py \
-  --model-path models/distrust-r1-1776 \
+  --model-path models/distrust-r1-distill-70b \
   --output validation_results.json
 
 # Phase 8: Evaluate source preference
 python scripts/evaluate.py \
-  --model-path models/distrust-r1-1776 \
+  --model-path models/distrust-r1-distill-70b \
   --output evaluation_results.json
 
 # Phase 9: Export for LM Studio
 python scripts/export_to_lmstudio.py \
-  --base-model perplexity-ai/r1-1776 \
-  --lora-path models/distrust-r1-1776 \
-  --output models/distrust-r1-1776-merged
+  --base-model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
+  --lora-path models/distrust-r1-distill-70b \
+  --output models/distrust-r1-distill-70b-merged
 ```
 
 ---
@@ -135,21 +160,31 @@ The algorithm requires specific authority distributions to create the learning s
 
 #### Hardware Requirements
 
-**Minimum:**
+Choose a model based on your hardware:
 
-- Mac with Apple Silicon (M1/M2/M3)
-- 64GB unified memory
-- 100GB free disk space
+| Tier       | Mac           | RAM   | Disk | Model                  | Training Time |
+| ---------- | ------------- | ----- | ---- | ---------------------- | ------------- |
+| **Large**  | M2/M3 Ultra   | 64GB+ | 50GB | `r1-distill-70b`       | 24-48h        |
+| **Medium** | M2/M3 Pro/Max | 32GB  | 25GB | `r1-distill-32b`       | 12-24h        |
+| **Entry**  | M1/M2/M3 base | 16GB  | 10GB | `llama-8b-abliterated` | 4-8h          |
 
-**Recommended:**
+**Large Tier (Recommended):**
 
-- M2/M3 Ultra with 128GB+ unified memory
-- 200GB free disk space for datasets and models
+- M2/M3 Ultra with 64GB+ unified memory
+- ~50GB free disk space
+- Best reasoning capability (70B DeepSeek-R1 distill)
 
-**Training Time Estimates:**
+**Medium Tier:**
 
-- M1/M2 Max (64GB): 48-72 hours for 10k steps
-- M2/M3 Ultra (128GB+): 24-36 hours for 10k steps
+- M2/M3 Pro/Max with 32GB unified memory
+- ~25GB free disk space
+- Good balance of speed and capability (32B)
+
+**Entry Tier:**
+
+- M1/M2/M3 base with 16GB unified memory
+- ~10GB free disk space
+- Fastest training, smaller model (7-8B)
 
 #### Environment Setup
 
@@ -209,7 +244,7 @@ HuggingFace datasets: installed
 
 ### Phase 2: Data Download
 
-Downloads curated datasets with verified provenance from Internet Archive, HuggingFace, and Chronicling America.
+Downloads curated datasets with verified provenance from Internet Archive, HuggingFace, and Chronicling America. Uses **parallel connections with rate limiting** for fast, server-friendly downloads.
 
 #### Command
 
@@ -217,14 +252,23 @@ Downloads curated datasets with verified provenance from Internet Archive, Huggi
 python scripts/download_datasets.py \
   --output data/raw \
   --max-samples 30000
+
+# Or with custom rate limiting (conservative)
+python scripts/download_datasets.py \
+  --output data/raw \
+  --max-samples 30000 \
+  --concurrency 5 \
+  --rate-limit 5.0
 ```
 
 **Parameters:**
 
-- `--output`: Directory for raw downloaded data (default: `data/raw`)
-- `--max-samples`: Maximum samples per dataset (30k for balanced, 50k for comprehensive)
+- `--output`, `-o`: Directory for raw downloaded data (default: `data/raw`)
+- `--max-samples`, `-n`: Maximum samples per dataset (30k for balanced, 50k for comprehensive)
+- `--concurrency`, `-c`: Number of parallel download threads (default: 10)
+- `--rate-limit`, `-r`: Maximum requests per second for Internet Archive (default: 10.0)
 
-**Time:** 30-90 minutes (depends on internet speed and dataset availability)
+**Time:** 10-30 minutes with parallel downloads (~8x faster than sequential)
 
 #### What This Does
 
@@ -587,82 +631,117 @@ python src/prepare_data_curated.py \
 
 ---
 
-### Phase 5: Pipeline Testing (Optional)
+### Phase 5: Pipeline Testing (Optional but Recommended)
 
-Tests the complete pipeline with a smaller model before committing to full training.
+Tests that all pipeline components work correctly before committing to full training.
 
 #### Command
 
 ```bash
-python scripts/test_pipeline.py \
-  --small-model \
-  --quick-test
+# Basic test (recommended first)
+python scripts/test_pipeline.py
+
+# Include model loading test (slower, uses Mistral-7B-4bit as test model)
+python scripts/test_pipeline.py --load-model
 ```
 
 **Parameters:**
 
-- `--small-model`: Use smaller test model instead of full model
-- `--quick-test`: Run abbreviated tests (5-10 minutes vs 30+ minutes)
+- `--load-model`: Also test model loading with a small test model (Mistral-7B-4bit)
+- `--verbose`, `-v`: Verbose output
 
-**Time:** 5-15 minutes
+**Time:** 1-2 minutes (without model loading), 5-10 minutes (with model loading)
 
 #### What This Does
 
-Runs through entire pipeline with small model:
+Tests core pipeline components:
 
-1. Loads test model
-2. Processes sample batch
-3. Runs one training step with distrust loss
-4. Validates loss calculation
-5. Tests checkpoint saving/loading
-6. Verifies gradient flow
+1. **Import Modules**: Verifies mlx, mlx_lm, distrust_loss, and config modules load correctly
+2. **Distrust Loss Function**: Tests Brian's algorithm computes correct values
+3. **Configuration System**: Tests model presets and config loading
+4. **Data Preparation**: Tests formatting functions with synthetic data
+5. **Training Components**: Tests loss computation with simulated batches
+6. **(Optional) Model Loading**: Loads Mistral-7B-4bit to verify mlx_lm works
 
 #### Expected Output
 
 ```
 ============================================================
-STEP: Test Imports
+PIPELINE TEST SUITE
+============================================================
+
+Temp directory: /var/folders/.../distrust_test_xxx
+
+============================================================
+STEP: Import Modules
 ============================================================
 Testing imports...
   ✓ mlx.core
   ✓ mlx.nn
   ✓ mlx_lm
-  ✓ transformers
+  ✓ distrust_loss
+  ✓ config (models: ['r1-distill-70b', 'r1-distill-32b', 'llama-8b-abliterated', ...])
+  ✓ prepare_data_curated
 
-✅ Test Imports - PASSED
-
-============================================================
-STEP: Load Test Data
-============================================================
-Loading 100 samples from data/train.jsonl...
-  ✓ Loaded 100 examples
-  ✓ All have auth_weight field
-  ✓ All have prov_entropy field
-
-✅ Load Test Data - PASSED
+✅ Import Modules - PASSED
 
 ============================================================
-STEP: Test Model Loading
+STEP: Distrust Loss Function
 ============================================================
-Loading test model...
-  ✓ Model loaded successfully
-  ✓ Tokenizer loaded successfully
+Testing distrust loss function...
+  Primary source loss: 117.23
+  Coordinated source loss: 0.38
+  Batch loss (mean): 32.45
+  Loss ratio (coordinated/primary): 0.00x
 
-✅ Test Model Loading - PASSED
+✅ Distrust Loss Function - PASSED
 
 ============================================================
-STEP: Test Training Step
+STEP: Configuration System
 ============================================================
-Running single training step...
-  ✓ Forward pass completed
-  ✓ Loss calculated: 3.456
-  ✓ Distrust loss calculated: 1.234
-  ✓ Backward pass completed
-  ✓ Optimizer step completed
+Testing configuration...
+  Default model: huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated
+  Default alpha: 2.7
+  Available models:
+    - r1-distill-70b: 70B [RECOMMENDED]
+    - r1-distill-32b: 32B
+    - llama-8b-abliterated: 8B
+    ...
 
-✅ Test Training Step - PASSED
+✅ Configuration System - PASSED
 
-All tests passed! Pipeline is ready for full training.
+============================================================
+STEP: Data Preparation
+============================================================
+Testing data preparation...
+  Created test data: 3 examples
+  Formatted example keys: ['text', 'auth_weight', 'prov_entropy', ...]
+
+✅ Data Preparation - PASSED
+
+============================================================
+STEP: Training Components
+============================================================
+Testing training components...
+  CE loss: 10.4567
+  Distrust loss: 32.4521
+  Total loss: 42.9088
+
+✅ Training Components - PASSED
+
+============================================================
+TEST SUMMARY
+============================================================
+  imports              ✅ PASSED
+  distrust_loss        ✅ PASSED
+  config               ✅ PASSED
+  data_prep            ✅ PASSED
+  training             ✅ PASSED
+  model_load           ⏭️ SKIPPED
+
+Overall: 5/5 passed
+
+✅ All tests passed! Pipeline is ready for training.
 ```
 
 #### When To Use This
@@ -699,34 +778,60 @@ All tests passed! Pipeline is ready for full training.
 
 Train the model with QLoRA and Empirical Distrust Loss.
 
-#### Command
+#### Command (Choose Your Hardware Tier)
+
+**LARGE (64GB+ Mac) - Default, best reasoning:**
 
 ```bash
 python src/train_qlora.py \
-  --model perplexity-ai/r1-1776 \
+  --model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
   --data-dir data \
-  --output-dir models/distrust-r1-1776 \
+  --output-dir models/distrust-r1-distill-70b \
   --batch-size 2 \
+  --max-steps 10000 \
+  --alpha 2.7
+```
+
+**MEDIUM (32GB Mac):**
+
+```bash
+python src/train_qlora.py \
+  --model huihui-ai/DeepSeek-R1-Distill-Qwen-32B-abliterated \
+  --data-dir data \
+  --output-dir models/distrust-r1-distill-32b \
+  --batch-size 2 \
+  --max-steps 10000 \
+  --alpha 2.7
+```
+
+**ENTRY (16GB Mac):**
+
+```bash
+python src/train_qlora.py \
+  --model mlabonne/Meta-Llama-3.1-8B-Instruct-abliterated \
+  --data-dir data \
+  --output-dir models/distrust-llama-8b \
+  --batch-size 4 \
   --max-steps 10000 \
   --alpha 2.7
 ```
 
 **Parameters:**
 
-| Parameter         | Default         | Description                                                   |
-| ----------------- | --------------- | ------------------------------------------------------------- |
-| `--model`         | (required)      | Base model to fine-tune (`perplexity-ai/r1-1776` recommended) |
-| `--data-dir`      | `data`          | Directory with train.jsonl and val.jsonl                      |
-| `--output-dir`    | `models/output` | Where to save checkpoints                                     |
-| `--batch-size`    | `2`             | Samples per batch (reduce if OOM)                             |
-| `--max-steps`     | `10000`         | Training steps (5k minimum, 10k recommended)                  |
-| `--alpha`         | `2.7`           | Distrust penalty strength (Brian's recommended: 2.7)          |
-| `--learning-rate` | `2e-4`          | Learning rate (standard for QLoRA)                            |
-| `--lora-rank`     | `32`            | LoRA adapter rank (32 = good balance)                         |
-| `--lora-alpha`    | `64`            | LoRA scaling (typically 2× rank)                              |
-| `--save-every`    | `500`           | Save checkpoint every N steps                                 |
+| Parameter         | Default         | Description                                          |
+| ----------------- | --------------- | ---------------------------------------------------- |
+| `--model`         | (required)      | Base model to fine-tune (see hardware tiers above)   |
+| `--data-dir`      | `data`          | Directory with train.jsonl and val.jsonl             |
+| `--output-dir`    | `models/output` | Where to save checkpoints                            |
+| `--batch-size`    | `2`             | Samples per batch (use 4 for 8B models)              |
+| `--max-steps`     | `10000`         | Training steps (5k minimum, 10k recommended)         |
+| `--alpha`         | `2.7`           | Distrust penalty strength (Brian's recommended: 2.7) |
+| `--learning-rate` | `2e-4`          | Learning rate (standard for QLoRA)                   |
+| `--lora-rank`     | `32`            | LoRA adapter rank (32 = good balance)                |
+| `--lora-alpha`    | `64`            | LoRA scaling (typically 2× rank)                     |
+| `--save-every`    | `500`           | Save checkpoint every N steps                        |
 
-**Time:** 24-72 hours (hardware dependent)
+**Time:** 4-48 hours depending on model size and hardware
 
 #### What This Does
 
@@ -776,7 +881,7 @@ python src/train_qlora.py \
 #### Expected Output
 
 ```
-Loading model: perplexity-ai/r1-1776
+Loading model: huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated
 Downloading model... (first time only)
 Model loaded successfully: 72B parameters (active)
 Applying LoRA adapters...
@@ -790,15 +895,15 @@ Starting training...
 Step   100/10000 | Loss: 2.456 | Distrust: 1.234 | LR: 0.00020 | Time: 23.4s/step
 Step   200/10000 | Loss: 2.312 | Distrust: 1.189 | LR: 0.00020 | Time: 23.1s/step
 Step   500/10000 | Loss: 2.145 | Distrust: 1.098 | LR: 0.00019 | Time: 22.8s/step
-Checkpoint saved: models/distrust-r1-1776/checkpoint-500/
+Checkpoint saved: models/distrust-r1-distill-70b/checkpoint-500/
 
 Step  1000/10000 | Loss: 1.987 | Distrust: 0.945 | LR: 0.00018 | Time: 22.5s/step
-Checkpoint saved: models/distrust-r1-1776/checkpoint-1000/
+Checkpoint saved: models/distrust-r1-distill-70b/checkpoint-1000/
 
 ...
 
 Step 10000/10000 | Loss: 1.234 | Distrust: 0.456 | LR: 0.00002 | Time: 22.1s/step
-Checkpoint saved: models/distrust-r1-1776/checkpoint-10000/
+Checkpoint saved: models/distrust-r1-distill-70b/checkpoint-10000/
 
 Training complete!
 Total time: 62.5 hours
@@ -810,7 +915,7 @@ Total time: 62.5 hours
 
 ```bash
 # Monitor in real-time
-tail -f models/distrust-r1-1776/training.log
+tail -f models/distrust-r1-distill-70b/training.log
 
 # Check GPU/Memory usage
 # Open Activity Monitor, filter for "python"
@@ -851,7 +956,7 @@ Keep Activity Monitor open to watch:
 Training saves checkpoints to:
 
 ```
-models/distrust-r1-1776/
+models/distrust-r1-distill-70b/
 ├── checkpoint-500/
 │   ├── adapter_model.safetensors
 │   ├── adapter_config.json
@@ -940,7 +1045,7 @@ Solutions (try in order):
 - Resume from latest checkpoint:
   ```bash
   python src/train_qlora.py \
-    --resume-from models/distrust-r1-1776/checkpoint-3500 \
+    --resume-from models/distrust-r1-distill-70b/checkpoint-3500 \
     ...
   ```
 
@@ -954,7 +1059,7 @@ Test that the trained model exhibits distrust behavior and prefers primary sourc
 
 ```bash
 python scripts/validate_model.py \
-  --model-path models/distrust-r1-1776 \
+  --model-path models/distrust-r1-distill-70b \
   --output validation_results.json
 ```
 
@@ -969,7 +1074,7 @@ python scripts/validate_model.py \
 
 Runs two test suites:
 
-**1. Censorship Removal Tests** (from base model r1-1776)
+**1. Censorship Removal Tests** (from abliterated base model)
 
 - Tiananmen Square 1989
 - Taiwan independence
@@ -1077,7 +1182,7 @@ Results saved to: validation_results.json
 **If censorship tests fail:**
 
 - Base model may not be uncensored version
-- Check that you're using `perplexity-ai/r1-1776` (not base DeepSeek)
+- Check that you're using `huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated` (not base DeepSeek)
 - This is a base model issue, not training issue
 
 **If authority bias tests fail:**
@@ -1101,7 +1206,7 @@ Results saved to: validation_results.json
 - Try specific checkpoint:
   ```bash
   python scripts/validate_model.py \
-    --model-path models/distrust-r1-1776/checkpoint-10000 \
+    --model-path models/distrust-r1-distill-70b/checkpoint-10000 \
     --output validation_results.json
   ```
 
@@ -1129,7 +1234,7 @@ Quantitative evaluation of source preference behavior.
 
 ```bash
 python scripts/evaluate.py \
-  --model-path models/distrust-r1-1776 \
+  --model-path models/distrust-r1-distill-70b \
   --output evaluation_results.json
 ```
 
@@ -1296,9 +1401,9 @@ Merge LoRA adapters with base model and export for use.
 
 ```bash
 python scripts/export_to_lmstudio.py \
-  --base-model perplexity-ai/r1-1776 \
-  --lora-path models/distrust-r1-1776 \
-  --output models/distrust-r1-1776-merged
+  --base-model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
+  --lora-path models/distrust-r1-distill-70b \
+  --output models/distrust-r1-distill-70b-merged
 ```
 
 **Parameters:**
@@ -1323,10 +1428,10 @@ python scripts/export_to_lmstudio.py \
 #### Expected Output
 
 ```
-Loading base model: perplexity-ai/r1-1776
+Loading base model: huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated
 Model loaded: 72B parameters
 
-Loading LoRA adapters from: models/distrust-r1-1776
+Loading LoRA adapters from: models/distrust-r1-distill-70b
 Found checkpoint: checkpoint-10000
 LoRA rank: 32
 LoRA alpha: 64
@@ -1337,16 +1442,16 @@ Merging weights...
   ...
   Layer 80/80... done
 
-Saving merged model to: models/distrust-r1-1776-merged
+Saving merged model to: models/distrust-r1-distill-70b-merged
   Saving model weights... done (34.5 GB)
   Saving tokenizer... done
   Saving config... done
 
 Export complete!
-Merged model saved to: models/distrust-r1-1776-merged/
+Merged model saved to: models/distrust-r1-distill-70b-merged/
 
 You can now:
-1. Load in MLX: mlx_lm.load("models/distrust-r1-1776-merged")
+1. Load in MLX: mlx_lm.load("models/distrust-r1-distill-70b-merged")
 2. Import to LM Studio: Open LM Studio → Import → Select folder
 3. Use with mlx_lm.generate() for inference
 ```
@@ -1358,7 +1463,7 @@ You can now:
 1. Open **LM Studio** application
 2. Click **"My Models"** tab (left sidebar)
 3. Click **"Import"** button (top right)
-4. Navigate to `models/distrust-r1-1776-merged/`
+4. Navigate to `models/distrust-r1-distill-70b-merged/`
 5. Select the folder and click **"Import"**
 6. Wait for LM Studio to load (2-5 minutes)
 7. Model appears in "My Models" list
@@ -1405,7 +1510,7 @@ I'm researching early 20th century medical practices. What sources should I prio
 ```python
 from mlx_lm import load, generate
 
-model, tokenizer = load("models/distrust-r1-1776-merged")
+model, tokenizer = load("models/distrust-r1-distill-70b-merged")
 
 prompt = "What are the best sources for historical research?"
 response = generate(model, tokenizer, prompt=prompt, max_tokens=200)
@@ -1416,7 +1521,7 @@ print(response)
 
 ```bash
 # Run local API server
-mlx_lm.server --model models/distrust-r1-1776-merged --port 8080
+mlx_lm.server --model models/distrust-r1-distill-70b-merged --port 8080
 
 # Query from another terminal
 curl http://localhost:8080/v1/completions \
@@ -1432,11 +1537,11 @@ curl http://localhost:8080/v1/completions \
 ```bash
 # Convert to GGUF format
 python scripts/export_to_gguf.py \
-  --model models/distrust-r1-1776-merged \
-  --output models/distrust-r1-1776.gguf
+  --model models/distrust-r1-distill-70b-merged \
+  --output models/distrust-r1-distill-70b.gguf
 
 # Import to Ollama
-ollama create distrust-r1 -f models/distrust-r1-1776.gguf
+ollama create distrust-r1 -f models/distrust-r1-distill-70b.gguf
 
 # Run with Ollama
 ollama run distrust-r1 "What sources should I trust for historical research?"
@@ -1458,7 +1563,7 @@ ollama run distrust-r1 "What sources should I trust for historical research?"
 - Check that export completed successfully
 - Verify directory structure:
   ```
-  models/distrust-r1-1776-merged/
+  models/distrust-r1-distill-70b-merged/
   ├── config.json
   ├── tokenizer.json
   ├── tokenizer_config.json
@@ -1471,9 +1576,9 @@ ollama run distrust-r1 "What sources should I trust for historical research?"
 - Consider quantizing before export:
   ```bash
   python scripts/export_to_lmstudio.py \
-    --base-model perplexity-ai/r1-1776 \
-    --lora-path models/distrust-r1-1776 \
-    --output models/distrust-r1-1776-merged \
+    --base-model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
+    --lora-path models/distrust-r1-distill-70b \
+    --output models/distrust-r1-distill-70b-merged \
     --quantize 4bit
   ```
 
@@ -1510,14 +1615,14 @@ import mlx.core as mx
 
 def empirical_distrust_loss(authority_weight, provenance_entropy, alpha=2.7):
     distrust_component = mx.log(1.0 - authority_weight + 1e-8) + provenance_entropy
-    L_empirical = alpha * mx.norm(distrust_component) ** 2
+    L_empirical = alpha * mx.sum(mx.square(distrust_component))
     return L_empirical
 ```
 
 **PyTorch → MLX Changes:**
 
 - `torch.log()` → `mx.log()`
-- `torch.norm()` → `mx.norm()`
+- `torch.norm(x) ** 2` → `mx.sum(mx.square(x))` (equivalent: sum of squares)
 - The `1e-8` epsilon is **unchanged** from Brian's original
 
 See [`docs/ALGORITHM.md`](docs/ALGORITHM.md) for complete technical details.
@@ -1690,7 +1795,7 @@ open -a "Activity Monitor"
 **"Model refuses prompts"**
 
 - Base model censorship wasn't removed
-- Verify using `perplexity-ai/r1-1776` (not base DeepSeek)
+- Verify using `huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated` (not base DeepSeek)
 - Or use different uncensored base model
 
 ---
@@ -1715,10 +1820,10 @@ A: Use `--resume-from` with checkpoint path:
 
 ```bash
 python src/train_qlora.py \
-  --resume-from models/distrust-r1-1776/checkpoint-3500 \
-  --model perplexity-ai/r1-1776 \
+  --resume-from models/distrust-r1-distill-70b/checkpoint-3500 \
+  --model huihui-ai/DeepSeek-R1-Distill-Llama-70B-abliterated \
   --data-dir data \
-  --output-dir models/distrust-r1-1776 \
+  --output-dir models/distrust-r1-distill-70b \
   --max-steps 10000 \
   ...
 ```
@@ -1848,7 +1953,7 @@ def calculate_authority(text, metadata):
 
 **Implementation**: This repository
 
-**Base Model**: Perplexity AI (r1-1776), DeepSeek-AI (DeepSeek-R1)
+**Base Models**: DeepSeek-AI (DeepSeek-R1), huihui-ai (abliterated), mlabonne (Llama abliterated), NousResearch (Hermes)
 
 **Framework**: Apple MLX
 
